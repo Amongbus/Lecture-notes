@@ -19,6 +19,10 @@ A free lecture note-taking web app for phones. Tap **Record**, and the app write
   - Gives better Thai + English results than the live transcript.
   - Each student pastes their own free key from console.groq.com/keys in Settings. It's stored only in their browser.
   - Optional "English terms" hints help Whisper keep words like *photosynthesis* in English.
+  - **Mixed-language mode** ("Lecture also has whole sentences in English"):
+    - Each part is transcribed twice, once as Thai and once as English, and the two are merged by timing.
+    - English sentences the Thai pass skipped are filled in.
+    - Uses about twice the free allowance.
   - Progress is saved after each part. If the free daily limit is reached, tap again later to continue.
   - The free plan has daily limits (check console.groq.com/settings/limits).
 

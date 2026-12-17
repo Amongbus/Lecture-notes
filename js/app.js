@@ -22,7 +22,8 @@ import {
 } from './recorder.js';
 import { AudioBackup, audioBackupSupported, audioExtension } from './audio.js';
 import {
-  groqSettings, testGroqKey, WHISPER_MODELS, suggestTerms, buildPrompt, transcribeNote, bestTranscript,
+  groqSettings, testGroqKey, cleanKey, keyProblem, WHISPER_MODELS, suggestTerms, transcribeNote, bestTranscript,
+  groqLimits, getUsage, resetUsage, estimateSeconds,
 } from './whisper.js';
 import {
   escapeHtml, formatDate, formatDuration, debounce, toast, copyText, textToParagraphs, downloadBlob,
@@ -747,6 +748,39 @@ async function renderNote(id, isCurrent) {
   });
 }
 
+/* ---------- Free Groq allowance (shown in Settings) ---------- */
+
+/** Seconds as "25 min" / "1 h 30 min". */
+function minutes(seconds) {
+  const m = Math.round(seconds / 60);
+  if (seconds > 0 && m === 0) return '<1 min';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+
+function clockTime(timestamp) {
+  return new Date(timestamp).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
+function usageHtml() {
+  const u = getUsage();
+  const meter = (label, used, limit, left) => {
+    const percent = Math.min(100, Math.round((used / limit) * 100));
+    return `
+      <div class="meter-label"><span>${label}</span><span><strong>${minutes(left)}</strong> left of ${minutes(limit)}</span></div>
+      <div class="meter ${percent >= 90 ? 'meter-low' : ''}" role="meter" aria-label="${label}: ${minutes(left)} left"
+           aria-valuemin="0" aria-valuemax="${limit}" aria-valuenow="${used}"><span style="width:${percent}%"></span></div>`;
+  };
+  return `
+    <h3 class="usage-title">Free audio allowance left</h3>
+    ${meter('Last 60 minutes', u.hourUsed, u.hourLimit, u.hourLeft)}
+    ${meter('Last 24 hours', u.dayUsed, u.dayLimit, u.dayLeft)}
+    <p class="small muted" style="margin-top:8px">
+      ${u.hourLeft < u.hourLimit && u.hourFreesAt ? `Hourly allowance starts coming back at ${clockTime(u.hourFreesAt)}. ` : ''}
+      Counted by this app on this device. If you use the same key elsewhere, the app catches up when Groq reports its limit.
+    </p>`;
+}
+
 /* ---------- Accurate transcript (Whisper) on the note screen ---------- */
 
 // The id of the note being transcribed right now (only one at a time).
@@ -770,9 +804,13 @@ function whisperPanelHtml(note) {
   }
 
   // Hint words: the ones used last time, or English words from the live transcript.
-  const lastPrompt = note.whisper && note.whisper.prompt;
-  const terms = lastPrompt ? lastPrompt.slice(lastPrompt.indexOf(':') + 1).trim() : suggestTerms(note).join(', ');
+  const suggested = suggestTerms(note);
+  const terms = note.whisper && note.whisper.terms !== undefined ? note.whisper.terms : suggested.join(', ');
   const doneParts = note.whisper ? Object.keys(note.whisper.parts || {}).length : 0;
+
+  // Mixed mode: on if used last time; otherwise on for Thai lectures where English was heard.
+  const mixed = note.whisper ? Boolean(note.whisper.mixed) : (note.lang === 'th-TH' && suggested.length > 0);
+  const otherName = note.lang === 'en-US' ? 'Thai' : 'English';
 
   let buttonLabel = 'Make accurate transcript';
   if (hasWhisperText(note)) buttonLabel = 'Redo accurate transcript';
@@ -787,6 +825,13 @@ function whisperPanelHtml(note) {
       <label for="w-terms" class="field-label">English terms in this lecture (optional, separate with commas)</label>
       <input id="w-terms" class="input" value="${escapeHtml(terms)}" placeholder="e.g. photosynthesis, chlorophyll" autocomplete="off" autocapitalize="off">
       <p class="small muted" style="margin:6px 0 12px">These help Whisper keep English terms in English.</p>
+      <label class="switch-row" style="margin-bottom:4px">
+        <input type="checkbox" class="switch" id="w-mixed" ${mixed ? 'checked' : ''}>
+        <span>Lecture also has whole sentences in ${otherName}</span>
+      </label>
+      <p class="small muted" style="margin:0 0 12px">Sends the audio twice (${note.lang === 'en-US' ? 'English' : 'Thai'}, then ${otherName})
+         and merges them, so ${otherName} sentences aren’t lost. Uses about twice your free Groq limit.</p>
+      <div class="estimate small" id="w-estimate"></div>
       <button type="button" class="btn btn-accent btn-block" id="w-run" ${running ? 'disabled' : ''}>
         ${running ? 'Transcribing…' : buttonLabel}</button>
       <p class="small" id="w-progress" role="status" aria-live="polite"></p>
@@ -797,6 +842,29 @@ function setUpWhisperPanel(note) {
   const button = view.querySelector('#w-run');
   if (!button) return;
   const progress = view.querySelector('#w-progress');
+  const mixedSwitch = view.querySelector('#w-mixed');
+  const estimateBox = view.querySelector('#w-estimate');
+
+  // "This needs about X min; you have Y left" (updates when the switch changes).
+  const showEstimate = () => {
+    // "Redo" starts from scratch, so count every part.
+    const forNote = hasWhisperText(note) ? { ...note, whisper: null } : note;
+    const needed = estimateSeconds(forNote, mixedSwitch.checked);
+    const u = getUsage();
+    let advice = '';
+    if (needed > u.dayLeft) {
+      advice = `<span class="bad">Not enough left today.</span> It will stop partway; tap Continue tomorrow to finish.`;
+    } else if (needed > u.hourLeft) {
+      advice = `It will pause when the hourly limit is reached${u.hourFreesAt ? ` (allowance starts coming back at ${clockTime(u.hourFreesAt)})` : ''}. `
+        + 'Tap Continue later to finish.';
+    } else {
+      advice = '<span class="ok">Enough allowance left.</span>';
+    }
+    estimateBox.innerHTML = `Needs about <strong>${minutes(needed)}</strong> of your free Groq audio.
+      Left: ${minutes(u.hourLeft)} this hour, ${minutes(u.dayLeft)} today. ${advice}`;
+  };
+  showEstimate();
+  mixedSwitch.addEventListener('change', showEstimate);
 
   button.addEventListener('click', async () => {
     if (whisperRunningFor) { toast('Another transcript is still being made.'); return; }
@@ -804,7 +872,8 @@ function setUpWhisperPanel(note) {
         && !confirm('Make the accurate transcript again?\n\nThis replaces the current one, including any edits you made to it.')) return;
     if (hasWhisperText(note)) note.whisper = null; // start fresh
 
-    const prompt = buildPrompt(note, view.querySelector('#w-terms').value);
+    const terms = view.querySelector('#w-terms').value.trim();
+    const mixed = view.querySelector('#w-mixed').checked;
     whisperRunningFor = note.id;
     button.disabled = true;
     button.textContent = 'Transcribing…';
@@ -815,9 +884,12 @@ function setUpWhisperPanel(note) {
     const stillHere = () => location.hash === `#/note/${note.id}`;
     try {
       const { missing } = await transcribeNote(note, {
-        prompt,
-        onProgress: ({ part, total }) => {
-          if (stillHere()) progress.textContent = `Transcribing part ${part} of ${total}… Keep this screen open.`;
+        terms,
+        mixed,
+        onProgress: ({ part, total, pass }) => {
+          if (stillHere()) {
+            progress.textContent = `Transcribing part ${part} of ${total}${pass ? ` (${pass} pass)` : ''}… Keep this screen open.`;
+          }
         },
       });
       whisperRunningFor = null;
@@ -830,7 +902,8 @@ function setUpWhisperPanel(note) {
         progress.className = 'small bad';
         progress.textContent = err.message;
         button.disabled = false;
-        button.textContent = 'Try again';
+        button.textContent = 'Continue';
+        showEstimate(); // what's left to do now
       } else {
         toast(err.message, 6000);
       }
@@ -954,7 +1027,8 @@ async function renderSettings(_param, isCurrent) {
            transcript. It runs on Groq’s free service, using your own free key.</p>
         <ol class="steps">
           <li>Open <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> and sign up or log in (free).</li>
-          <li>Tap <strong>Create API Key</strong>, give it any name, and copy the key.</li>
+          <li>Tap <strong>Create API Key</strong>, give it any name, then tap the <strong>Copy</strong> button in the box
+              that shows the new key. (The key list later only shows a shortened key, which won’t work.)</li>
           <li>Paste it below and tap <strong>Save key</strong>.</li>
         </ol>
         <label for="groq-key" class="field-label">Groq API key</label>
@@ -968,14 +1042,32 @@ async function renderSettings(_param, isCurrent) {
           ${Object.entries(WHISPER_MODELS).map(([id, label]) => `
             <option value="${id}" ${groqSettings.model === id ? 'selected' : ''}>${id}: ${label}</option>`).join('')}
         </select>
+        <div class="banner error small" id="groq-message" role="alert" hidden style="margin:12px 0 0"></div>
         <div class="btn-row" style="margin-top:12px">
           <button type="button" class="btn btn-primary" id="groq-save">Save key</button>
           ${groqSettings.key ? '<button type="button" class="btn btn-danger" id="groq-remove">Remove key</button>' : ''}
         </div>
         <p class="small" style="margin-top:12px">${groqSettings.key ? '<span class="ok">✓ Key saved</span>' : 'No key saved yet.'}
-          Your key stays in this browser and is only sent to Groq. Audio you transcribe is sent to Groq.
-          The free plan has daily limits, possibly only about 2 hours of audio per day. See your limits at
-          <a href="https://console.groq.com/settings/limits" target="_blank" rel="noopener">console.groq.com/settings/limits</a>.</p>
+          Your key stays in this browser and is only sent to Groq. Audio you transcribe is sent to Groq.</p>
+
+        ${groqSettings.key ? `
+          <div class="usage" id="groq-usage">${usageHtml()}</div>
+          <details class="limits">
+            <summary>Change limits</summary>
+            <p class="small muted">Copy these from the whisper-large-v3 row at
+              <a href="https://console.groq.com/settings/limits" target="_blank" rel="noopener">console.groq.com/settings/limits</a>
+              (“Audio Seconds per Hour / per Day”; 1.8K = 1800).</p>
+            <div class="field-row">
+              <label class="limit-field">Per hour (seconds)
+                <input id="limit-hour" class="input" type="number" inputmode="numeric" min="60" value="${groqLimits.hour}"></label>
+              <label class="limit-field">Per day (seconds)
+                <input id="limit-day" class="input" type="number" inputmode="numeric" min="60" value="${groqLimits.day}"></label>
+            </div>
+            <div class="btn-row" style="margin-top:10px">
+              <button type="button" class="btn" id="limits-save">Save limits</button>
+              <button type="button" class="link-btn" id="usage-reset">Reset this device’s count</button>
+            </div>
+          </details>` : ''}
       </div>
 
       <div class="card">
@@ -1045,20 +1137,29 @@ async function renderSettings(_param, isCurrent) {
     groqSettings.model = e.target.value;
     toast('Model saved');
   });
+  const keyMessage = view.querySelector('#groq-message');
+  const showKeyMessage = (text) => { keyMessage.textContent = text; keyMessage.hidden = !text; };
+
   view.querySelector('#groq-save').addEventListener('click', async (e) => {
-    const key = keyInput.value.trim();
-    if (!key) { toast('Paste your Groq key first.'); return; }
+    const key = cleanKey(keyInput.value);
+    keyInput.value = key;
+    if (!key) { showKeyMessage('Paste your Groq key first.'); return; }
+    const problem = keyProblem(key);
+    if (problem) { showKeyMessage(problem); return; }
+
     const button = e.currentTarget;
     button.disabled = true;
     button.textContent = 'Checking…';
+    showKeyMessage('');
     try {
-      if (await testGroqKey(key)) {
+      const result = await testGroqKey(key);
+      if (result.ok) {
         groqSettings.key = key;
         toast('Key works and is saved.');
         router();
         return;
       }
-      toast('Groq didn’t accept that key. Copy it again and paste it here.', 5000);
+      showKeyMessage(result.message);
     } catch (err) {
       // Couldn't check (e.g. offline): save anyway, it will be checked when used.
       groqSettings.key = key;
@@ -1069,6 +1170,24 @@ async function renderSettings(_param, isCurrent) {
     button.disabled = false;
     button.textContent = 'Save key';
   });
+  const limitsSave = view.querySelector('#limits-save');
+  if (limitsSave) {
+    limitsSave.addEventListener('click', () => {
+      const hour = Number(view.querySelector('#limit-hour').value);
+      const day = Number(view.querySelector('#limit-day').value);
+      if (!(hour >= 60) || !(day >= 60)) { toast('Enter the limits in seconds (e.g. 1800 and 7200).'); return; }
+      groqLimits.hour = hour;
+      groqLimits.day = day;
+      toast('Limits saved');
+      router();
+    });
+    view.querySelector('#usage-reset').addEventListener('click', () => {
+      if (!confirm('Reset this device’s usage count to zero?\n\nGroq still remembers the real usage; this only changes what the app shows.')) return;
+      resetUsage();
+      router();
+    });
+  }
+
   const removeKeyBtn = view.querySelector('#groq-remove');
   if (removeKeyBtn) {
     removeKeyBtn.addEventListener('click', () => {
