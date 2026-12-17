@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- viewport-fit=cover lets the app use the full screen on phones with a notch -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1F3A">
+  <meta name="description" content="Free live lecture transcription and notes, saved on your device.">
+  <title>LectureNote</title>
+
+  <!-- IBM Plex Sans Thai: a clean font that supports both Thai and English -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap">
+
+  <link rel="stylesheet" href="css/styles.css">
+
+  <!-- type="module" lets our JS files import each other. Modules always load after the page. -->
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <!-- Top bar: app name + a "recording" pill that shows on other screens while recording -->
+  <header class="topbar">
+    <a class="brand" href="#/"><span class="brand-mark" aria-hidden="true"></span>LectureNote</a>
+    <a class="rec-pill" id="rec-pill" href="#/record" aria-label="Recording in progress. Open recorder.">
+      <span class="rec-dot" aria-hidden="true"></span><span id="rec-pill-time">REC</span>
+    </a>
+  </header>
+
+  <!-- Each screen (library, recorder, note, settings) is drawn inside <main> by app.js -->
+  <main id="view" tabindex="-1">
+    <noscript><p class="page">Please turn on JavaScript to use LectureNote.</p></noscript>
+  </main>
+
+  <!-- Bottom navigation: easy to reach with one thumb -->
+  <nav class="bottom-nav" aria-label="Main">
+    <a class="nav-item" data-nav="library" href="#/">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>
+      <span>Library</span>
+    </a>
+    <a class="nav-item nav-record" data-nav="record" href="#/record">
+      <span class="nav-record-circle">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
+      </span>
+      <span>Record</span>
+    </a>
+    <a class="nav-item" data-nav="settings" href="#/settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+      <span>Settings</span>
+    </a>
+  </nav>
+
+  <!-- Small pop-up messages ("Saved", "Copied"...) -->
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
