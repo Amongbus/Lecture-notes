@@ -6,9 +6,10 @@
    - MediaRecorder compresses the sound (AAC/.m4a on iPhone, Opus/.webm in Chrome).
    - Every 10 seconds it hands us a piece ("chunk"), which we save to IndexedDB
      straight away. If the browser closes suddenly, at most ~10 s is lost.
-   - One unbroken recording is one "part" (segment). Coming back after the phone
-     cut the microphone (switching apps, a call), or tapping "Continue recording",
-     starts a new part. Each part plays and downloads as its own file.
+   - The sound is split into "parts" (segments) of at most 10 minutes. Each part
+     is its own small file (a few MB), which keeps it under Groq Whisper's 25 MB
+     upload limit. A new part also starts after the phone cut the microphone
+     (switching apps, a call), or when you tap "Continue recording".
 */
 
 import { saveAudioChunk } from './db.js';
@@ -16,6 +17,7 @@ import { isIOS } from './recorder.js';
 import { uid } from './utils.js';
 
 const CHUNK_MS = 10000;  // save a piece every 10 seconds
+const PART_MS = 10 * 60 * 1000; // start a new part every 10 minutes
 const BITRATE = 32000;   // 32 kbps is plenty for speech (browsers may use more)
 
 /** Can this browser record audio? (Safari on iOS 14.3+, Chrome, Edge, Firefox.) */
@@ -57,6 +59,7 @@ export class AudioBackup {
     this.wanted = false;        // true while the student wants audio recorded
     this.busy = false;          // true while (re)starting, so we don't start twice
     this.pendingSaves = new Set();
+    this.partTimer = null;      // starts the next 10-minute part
   }
 
   get isRecording() {
@@ -71,6 +74,7 @@ export class AudioBackup {
   /** Stop recording and wait for the last piece to be saved. */
   async stop() {
     this.wanted = false;
+    clearTimeout(this.partTimer);
     await this._stopSegment();
     this._releaseMic();
   }
@@ -99,6 +103,22 @@ export class AudioBackup {
   }
 
   /* ---------- Internal methods ---------- */
+
+  /** Every 10 minutes: close the current part and immediately start the next one. */
+  async _nextPart() {
+    if (!this.wanted || this.busy || !this.isRecording || !this._micIsLive()) return;
+    this.busy = true;
+    try {
+      const closing = this._stopSegment(); // finishes saving in the background
+      await this._startSegment();          // same microphone, so the gap is tiny
+      await closing;
+    } catch (err) {
+      console.warn('Could not start the next audio part:', err);
+      this.onError('The audio backup stopped. The live transcript continues.');
+    } finally {
+      this.busy = false;
+    }
+  }
 
   async _startSegment() {
     if (!this._micIsLive()) {
@@ -144,6 +164,8 @@ export class AudioBackup {
     this.note.audioSegments.push(segment);
     this.recorder = recorder;
     this.segment = segment;
+    clearTimeout(this.partTimer);
+    this.partTimer = setTimeout(() => this._nextPart(), PART_MS);
     this.onChange();
   }
 

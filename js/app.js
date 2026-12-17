@@ -22,6 +22,9 @@ import {
 } from './recorder.js';
 import { AudioBackup, audioBackupSupported, audioExtension } from './audio.js';
 import {
+  groqSettings, testGroqKey, WHISPER_MODELS, suggestTerms, buildPrompt, transcribeNote, bestTranscript,
+} from './whisper.js';
+import {
   escapeHtml, formatDate, formatDuration, debounce, toast, copyText, textToParagraphs, downloadBlob,
 } from './utils.js';
 
@@ -127,7 +130,7 @@ async function renderLibrary(_param, isCurrent) {
   const draw = (query = '') => {
     const q = query.trim().toLowerCase();
     const shown = q
-      ? notes.filter((n) => `${n.title} ${n.subject} ${n.transcript}`.toLowerCase().includes(q))
+      ? notes.filter((n) => `${n.title} ${n.subject} ${n.transcript} ${n.whisper ? n.whisper.text : ''}`.toLowerCase().includes(q))
       : notes;
 
     if (!notes.length) {
@@ -151,7 +154,7 @@ async function renderLibrary(_param, isCurrent) {
 }
 
 function noteCardHtml(note) {
-  const preview = note.transcript.slice(0, 160);
+  const preview = bestTranscript(note).slice(0, 160);
   const recording = rec && rec.note.id === note.id;
   return `
     <li>
@@ -653,9 +656,12 @@ async function renderNote(id, isCurrent) {
         Transcript
         <button type="button" class="link-btn" id="edit-btn">Edit</button>
       </h2>
-      <div class="transcript-view" id="n-transcript">
-        ${note.transcript ? textToParagraphs(note.transcript) : '<p class="muted">No transcript yet.</p>'}
-      </div>
+      ${hasWhisperText(note) ? `
+        <div class="segmented tabs" role="tablist" aria-label="Transcript version">
+          <button type="button" role="tab" data-tab="whisper" aria-selected="true">Accurate</button>
+          <button type="button" role="tab" data-tab="live" aria-selected="false">Live</button>
+        </div>` : ''}
+      <div class="transcript-view" id="n-transcript"></div>
       <div id="edit-area" hidden>
         <label for="n-edit" class="visually-hidden">Edit transcript</label>
         <textarea id="n-edit" class="input textarea"></textarea>
@@ -665,6 +671,8 @@ async function renderNote(id, isCurrent) {
         </div>
       </div>
 
+      ${whisperPanelHtml(note)}
+
       ${audioSectionHtml(note)}
 
       <div class="danger-zone">
@@ -673,18 +681,39 @@ async function renderNote(id, isCurrent) {
     </section>`;
 
   setUpAudioSection(note);
+  setUpWhisperPanel(note);
 
   const save = debounce(() => saveNote(note).catch(showSaveError), 500);
   view.querySelector('#n-title').addEventListener('input', (e) => { note.title = e.target.value; save(); });
   view.querySelector('#n-subject').addEventListener('input', (e) => { note.subject = e.target.value.trim(); save(); });
 
   view.querySelector('#copy-btn').addEventListener('click', async () => {
-    const text = [note.title, note.subject, '', note.transcript].filter((line, i) => line || i === 2).join('\n');
+    const text = [note.title, note.subject, '', getText()].filter((line, i) => line || i === 2).join('\n');
     toast((await copyText(text)) ? 'Copied to clipboard' : 'Copy failed. Select the text and copy it manually.');
   });
 
-  // Edit mode: swap the text for a text box.
+  // Which version is showing: Whisper's ("whisper") or the live one ("live").
+  let showing = hasWhisperText(note) ? 'whisper' : 'live';
+  const getText = () => (showing === 'whisper' ? note.whisper.text : note.transcript);
+  const setText = (text) => { if (showing === 'whisper') note.whisper.text = text; else note.transcript = text; };
+
   const viewEl = view.querySelector('#n-transcript');
+  const drawTranscript = () => {
+    const text = getText();
+    viewEl.innerHTML = text ? textToParagraphs(text) : '<p class="muted">No transcript yet.</p>';
+  };
+  drawTranscript();
+
+  view.querySelectorAll('.tabs [data-tab]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      showing = tab.dataset.tab;
+      view.querySelectorAll('.tabs [data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+      setEditing(false);
+      drawTranscript();
+    });
+  });
+
+  // Edit mode: swap the text for a text box.
   const editArea = view.querySelector('#edit-area');
   const textarea = view.querySelector('#n-edit');
   const editBtn = view.querySelector('#edit-btn');
@@ -693,15 +722,15 @@ async function renderNote(id, isCurrent) {
     viewEl.hidden = editing;
     editArea.hidden = !editing;
     editBtn.hidden = editing;
-    if (editing) { textarea.value = note.transcript; textarea.focus(); }
+    if (editing) { textarea.value = getText(); textarea.focus(); }
   };
   editBtn.addEventListener('click', () => setEditing(true));
   view.querySelector('#cancel-edit').addEventListener('click', () => setEditing(false));
   view.querySelector('#save-edit').addEventListener('click', async () => {
-    note.transcript = textarea.value.trim();
+    setText(textarea.value.trim());
     try {
       await saveNote(note);
-      viewEl.innerHTML = note.transcript ? textToParagraphs(note.transcript) : '<p class="muted">No transcript yet.</p>';
+      drawTranscript();
       setEditing(false);
       toast('Transcript saved');
     } catch (err) {
@@ -715,6 +744,97 @@ async function renderNote(id, isCurrent) {
     await deleteNote(note.id);
     toast('Lecture deleted');
     location.hash = '#/';
+  });
+}
+
+/* ---------- Accurate transcript (Whisper) on the note screen ---------- */
+
+// The id of the note being transcribed right now (only one at a time).
+let whisperRunningFor = null;
+
+function hasWhisperText(note) {
+  return Boolean(note.whisper && note.whisper.done && note.whisper.text);
+}
+
+function whisperPanelHtml(note) {
+  const segments = (note.audioSegments || []).filter((s) => s.bytes > 0);
+  if (!segments.length) return '';
+
+  if (!groqSettings.key) {
+    return `
+      <div class="card whisper-card">
+        <h2>Accurate transcript</h2>
+        <p>Turn this lecture’s audio into an accurate Thai + English transcript with Whisper. It’s free with a Groq key.</p>
+        <a class="btn" href="#/settings">Set up free Whisper</a>
+      </div>`;
+  }
+
+  // Hint words: the ones used last time, or English words from the live transcript.
+  const lastPrompt = note.whisper && note.whisper.prompt;
+  const terms = lastPrompt ? lastPrompt.slice(lastPrompt.indexOf(':') + 1).trim() : suggestTerms(note).join(', ');
+  const doneParts = note.whisper ? Object.keys(note.whisper.parts || {}).length : 0;
+
+  let buttonLabel = 'Make accurate transcript';
+  if (hasWhisperText(note)) buttonLabel = 'Redo accurate transcript';
+  else if (note.whisper && !note.whisper.done && doneParts) buttonLabel = `Continue (${doneParts} of ${segments.length} parts done)`;
+
+  const running = whisperRunningFor === note.id;
+  return `
+    <div class="card whisper-card">
+      <h2>Accurate transcript</h2>
+      <p>Whisper listens to the audio backup (${segments.length} part${segments.length === 1 ? '' : 's'})
+         and writes a more accurate Thai + English transcript.</p>
+      <label for="w-terms" class="field-label">English terms in this lecture (optional, separate with commas)</label>
+      <input id="w-terms" class="input" value="${escapeHtml(terms)}" placeholder="e.g. photosynthesis, chlorophyll" autocomplete="off" autocapitalize="off">
+      <p class="small muted" style="margin:6px 0 12px">These help Whisper keep English terms in English.</p>
+      <button type="button" class="btn btn-accent btn-block" id="w-run" ${running ? 'disabled' : ''}>
+        ${running ? 'Transcribing…' : buttonLabel}</button>
+      <p class="small" id="w-progress" role="status" aria-live="polite"></p>
+    </div>`;
+}
+
+function setUpWhisperPanel(note) {
+  const button = view.querySelector('#w-run');
+  if (!button) return;
+  const progress = view.querySelector('#w-progress');
+
+  button.addEventListener('click', async () => {
+    if (whisperRunningFor) { toast('Another transcript is still being made.'); return; }
+    if (hasWhisperText(note)
+        && !confirm('Make the accurate transcript again?\n\nThis replaces the current one, including any edits you made to it.')) return;
+    if (hasWhisperText(note)) note.whisper = null; // start fresh
+
+    const prompt = buildPrompt(note, view.querySelector('#w-terms').value);
+    whisperRunningFor = note.id;
+    button.disabled = true;
+    button.textContent = 'Transcribing…';
+    progress.className = 'small';
+    progress.textContent = 'Starting…';
+
+    // Only touch the screen if the student is still looking at this lecture.
+    const stillHere = () => location.hash === `#/note/${note.id}`;
+    try {
+      const { missing } = await transcribeNote(note, {
+        prompt,
+        onProgress: ({ part, total }) => {
+          if (stillHere()) progress.textContent = `Transcribing part ${part} of ${total}… Keep this screen open.`;
+        },
+      });
+      whisperRunningFor = null;
+      toast(missing ? `Done. ${missing} part(s) had no audio on this device.` : 'Accurate transcript ready', 4000);
+      if (stillHere()) router();
+    } catch (err) {
+      whisperRunningFor = null;
+      console.error(err);
+      if (stillHere()) {
+        progress.className = 'small bad';
+        progress.textContent = err.message;
+        button.disabled = false;
+        button.textContent = 'Try again';
+      } else {
+        toast(err.message, 6000);
+      }
+    }
   });
 }
 
@@ -828,6 +948,36 @@ async function renderSettings(_param, isCurrent) {
         </div>
       </div>
 
+      <div class="card" id="whisper-settings">
+        <h2>Accurate transcript (free Whisper)</h2>
+        <p>After a lecture, Whisper listens to the audio backup and writes a more accurate Thai + English
+           transcript. It runs on Groq’s free service, using your own free key.</p>
+        <ol class="steps">
+          <li>Open <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> and sign up or log in (free).</li>
+          <li>Tap <strong>Create API Key</strong>, give it any name, and copy the key.</li>
+          <li>Paste it below and tap <strong>Save key</strong>.</li>
+        </ol>
+        <label for="groq-key" class="field-label">Groq API key</label>
+        <div class="field-row">
+          <input id="groq-key" class="input" type="password" autocomplete="off" autocapitalize="off"
+                 spellcheck="false" placeholder="gsk_…" value="${escapeHtml(groqSettings.key)}">
+          <button type="button" class="btn" id="groq-show">Show</button>
+        </div>
+        <label for="groq-model" class="field-label">Whisper model</label>
+        <select id="groq-model" class="input">
+          ${Object.entries(WHISPER_MODELS).map(([id, label]) => `
+            <option value="${id}" ${groqSettings.model === id ? 'selected' : ''}>${id}: ${label}</option>`).join('')}
+        </select>
+        <div class="btn-row" style="margin-top:12px">
+          <button type="button" class="btn btn-primary" id="groq-save">Save key</button>
+          ${groqSettings.key ? '<button type="button" class="btn btn-danger" id="groq-remove">Remove key</button>' : ''}
+        </div>
+        <p class="small" style="margin-top:12px">${groqSettings.key ? '<span class="ok">✓ Key saved</span>' : 'No key saved yet.'}
+          Your key stays in this browser and is only sent to Groq. Audio you transcribe is sent to Groq.
+          The free plan has daily limits, possibly only about 2 hours of audio per day. See your limits at
+          <a href="https://console.groq.com/settings/limits" target="_blank" rel="noopener">console.groq.com/settings/limits</a>.</p>
+      </div>
+
       <div class="card">
         <h2>Storage</h2>
         <ul class="check-list">
@@ -883,6 +1033,51 @@ async function renderSettings(_param, isCurrent) {
       e.target.value = ''; // allow choosing the same file again
     }
   });
+
+  // ----- Groq key -----
+  const keyInput = view.querySelector('#groq-key');
+  view.querySelector('#groq-show').addEventListener('click', (e) => {
+    const hidden = keyInput.type === 'password';
+    keyInput.type = hidden ? 'text' : 'password';
+    e.currentTarget.textContent = hidden ? 'Hide' : 'Show';
+  });
+  view.querySelector('#groq-model').addEventListener('change', (e) => {
+    groqSettings.model = e.target.value;
+    toast('Model saved');
+  });
+  view.querySelector('#groq-save').addEventListener('click', async (e) => {
+    const key = keyInput.value.trim();
+    if (!key) { toast('Paste your Groq key first.'); return; }
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    try {
+      if (await testGroqKey(key)) {
+        groqSettings.key = key;
+        toast('Key works and is saved.');
+        router();
+        return;
+      }
+      toast('Groq didn’t accept that key. Copy it again and paste it here.', 5000);
+    } catch (err) {
+      // Couldn't check (e.g. offline): save anyway, it will be checked when used.
+      groqSettings.key = key;
+      toast(`${err.message} The key was saved anyway.`, 5000);
+      router();
+      return;
+    }
+    button.disabled = false;
+    button.textContent = 'Save key';
+  });
+  const removeKeyBtn = view.querySelector('#groq-remove');
+  if (removeKeyBtn) {
+    removeKeyBtn.addEventListener('click', () => {
+      if (!confirm('Remove your Groq key from this browser?')) return;
+      groqSettings.key = '';
+      toast('Key removed');
+      router();
+    });
+  }
 
   const deleteAllAudioBtn = view.querySelector('#delete-all-audio');
   if (deleteAllAudioBtn) {

@@ -186,7 +186,8 @@ main.fill { display: flex; overflow: hidden; }   /* recorder screen: fills the s
   background: transparent; color: var(--muted);
   font-weight: 500; cursor: pointer;
 }
-.segmented button[aria-checked="true"] {
+.segmented button[aria-checked="true"],
+.segmented button[aria-selected="true"] {
   background: var(--surface); color: var(--navy); font-weight: 600;
   box-shadow: 0 1px 3px rgba(11, 31, 58, .12);
 }
@@ -324,6 +325,11 @@ main.fill { display: flex; overflow: hidden; }   /* recorder screen: fills the s
 .subject-input { max-width: 220px; min-height: 40px; padding: 6px 12px; font-size: 16px; }
 .transcript-view { font-size: 1.02rem; }
 
+.tabs { margin-bottom: 14px; }
+.tabs button { flex: 1; }
+.whisper-card { margin: 28px 0 8px; }
+.whisper-card h2 { font-size: 1rem; }
+
 .audio-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .audio-item {
   padding: 12px 14px;
@@ -343,6 +349,13 @@ main.fill { display: flex; overflow: hidden; }   /* recorder screen: fills the s
 }
 .card h2 { margin: 0 0 6px; font-size: 1.02rem; }
 .card p { margin: 0 0 12px; color: var(--muted); font-size: .92rem; }
+.field-label { display: block; margin: 12px 0 6px; font-size: .85rem; font-weight: 600; }
+.steps { margin: 0 0 4px; padding-left: 1.3em; color: var(--muted); font-size: .92rem; }
+.steps li { margin-bottom: 4px; }
+select.input { -webkit-appearance: none; appearance: none; padding-right: 36px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%;
+  background-size: 6px 6px; background-repeat: no-repeat; }
 .check-list { list-style: none; margin: 0; padding: 0; font-size: .92rem; }
 .check-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 .check-list li:first-child { border-top: 0; }

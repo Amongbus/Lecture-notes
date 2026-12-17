@@ -14,6 +14,13 @@ A free lecture note-taking web app for phones. Tap **Record**, and the app write
   - Play or download each part (.m4a on iPhone, .webm in Chrome) from the lecture's page.
   - About 15–30 MB per hour.
   - If live transcription fails, the audio keeps recording ("audio only" mode).
+  - Audio is split into parts of up to 10 minutes, so each file stays small.
+- **Accurate transcript (free Whisper):** after the lecture, the audio parts are sent to the open-source Whisper model on Groq's free service.
+  - Gives better Thai + English results than the live transcript.
+  - Each student pastes their own free key from console.groq.com/keys in Settings. It's stored only in their browser.
+  - Optional "English terms" hints help Whisper keep words like *photosynthesis* in English.
+  - Progress is saved after each part. If the free daily limit is reached, tap again later to continue.
+  - The free plan has daily limits (check console.groq.com/settings/limits).
 
 ## Files
 ```
@@ -21,7 +28,8 @@ index.html          the page shell (top bar, screen area, bottom nav)
 css/styles.css      all styling (colours are variables at the top)
 js/app.js           screens + recording flow (start here)
 js/recorder.js      speech recognition, auto-restart, wake lock, browser check
-js/audio.js         audio backup (MediaRecorder, saved in 10-second pieces)
+js/audio.js         audio backup (MediaRecorder, saved in 10-second pieces, 10-minute parts)
+js/whisper.js       accurate transcript via Groq Whisper (upload, clean-up, resume)
 js/db.js            IndexedDB: save / load / delete notes
 js/backup.js        backup export + import
 js/utils.js         small helpers (dates, escaping, copy, download)
