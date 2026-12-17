@@ -30,6 +30,9 @@ import {
 } from './utils.js';
 
 const view = document.getElementById('view');
+// Change this with every update, so you can check in Settings which version the phone loaded.
+const APP_VERSION = '1.3 (mixed language + allowance meter)';
+
 const LANGS = { 'th-TH': 'ไทย', 'en-US': 'English' };
 const DAY = 24 * 60 * 60 * 1000;
 const PARAGRAPH_PAUSE = 6000; // a pause longer than 6 s starts a new paragraph
@@ -1095,6 +1098,7 @@ async function renderSettings(_param, isCurrent) {
 
       <div class="card">
         <h2>About</h2>
+        <p class="small muted">App version: <strong>${APP_VERSION}</strong></p>
         <p>Speech is turned into text by your browser’s speech service (Google in Chrome, Apple in Safari),
            so recording needs internet and the audio is sent to them. Your notes stay on this device.</p>
       </div>
